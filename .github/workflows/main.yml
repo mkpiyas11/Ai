@@ -36,10 +36,102 @@ jobs:
           npx cap init "My AI" "com.myai.app" --web-dir www
           npx cap add android
 
-      - name: Add Microphone and Internet Permissions
+      - name: Add Native Android Voice, TTS and Permissions
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           sed -i 's|<application>|<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <application>|' "$MANIFEST"
+
+          cat << 'EOF' > android/app/src/main/java/com/myai/app/MainActivity.java
+          package com.myai.app;
+
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.speech.RecognizerIntent;
+          import android.speech.tts.TextToSpeech;
+          import android.webkit.JavascriptInterface;
+          import com.getcapacitor.BridgeActivity;
+          import org.json.JSONObject;
+          import java.util.ArrayList;
+          import java.util.Locale;
+
+          public class MainActivity extends BridgeActivity {
+              private static final int REQ_VOICE = 1001;
+              private TextToSpeech tts;
+
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  tts = new TextToSpeech(this, status -> {
+                      if (status == TextToSpeech.SUCCESS) {
+                          int res = tts.setLanguage(new Locale("bn", "BD"));
+                          if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                              tts.setLanguage(new Locale("bn", "IN"));
+                          }
+                      }
+                  });
+
+                  this.bridge.getWebView().addJavascriptInterface(new Object() {
+                      @JavascriptInterface
+                      public void speak(String text) {
+                          if (tts != null && text != null) {
+                              tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "myai_tts");
+                          }
+                      }
+                      @JavascriptInterface
+                      public void stop() {
+                          if (tts != null) {
+                              tts.stop();
+                          }
+                      }
+                  }, "AndroidTTS");
+
+                  this.bridge.getWebView().addJavascriptInterface(new Object() {
+                      @JavascriptInterface
+                      public void startVoice() {
+                          runOnUiThread(() -> {
+                              Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                              intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                              intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-BD");
+                              intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "বাংলায় বলুন...");
+                              try {
+                                  startActivityForResult(intent, REQ_VOICE);
+                              } catch (Exception e) {
+                                  bridge.getWebView().evaluateJavascript("window.onNativeVoiceResult('')", null);
+                              }
+                          });
+                      }
+                  }, "AndroidSTT");
+              }
+
+              @Override
+              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+                  if (requestCode == REQ_VOICE) {
+                      String spoken = "";
+                      if (resultCode == RESULT_OK && data != null) {
+                          ArrayList<String> results = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+                          if (results != null && !results.isEmpty()) {
+                              spoken = results.get(0);
+                          }
+                      }
+                      final String finalSpoken = spoken;
+                      this.bridge.getWebView().post(() ->
+                          this.bridge.getWebView().evaluateJavascript("window.onNativeVoiceResult(" + JSONObject.quote(finalSpoken) + ")", null)
+                      );
+                  } else {
+                      super.onActivityResult(requestCode, resultCode, data);
+                  }
+              }
+
+              @Override
+              public void onDestroy() {
+                  if (tts != null) {
+                      tts.stop();
+                      tts.shutdown();
+                  }
+                  super.onDestroy();
+              }
+          }
+          EOF
 
       - name: Fix Maven 429 Rate Limit
         run: |
