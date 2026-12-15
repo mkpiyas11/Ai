@@ -36,7 +36,7 @@ jobs:
           npx cap init "My AI" "com.myai.app" --web-dir www
           npx cap add android
 
-      - name: Add Native Android Voice, TTS and Permissions
+      - name: Add Native Android Download, Voice, TTS and Permissions
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           sed -i 's|<application>|<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <application>|' "$MANIFEST"
@@ -44,13 +44,23 @@ jobs:
           cat << 'EOF' > android/app/src/main/java/com/myai/app/MainActivity.java
           package com.myai.app;
 
+          import android.content.ContentValues;
           import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Build;
           import android.os.Bundle;
+          import android.os.Environment;
+          import android.provider.MediaStore;
           import android.speech.RecognizerIntent;
           import android.speech.tts.TextToSpeech;
+          import android.util.Base64;
           import android.webkit.JavascriptInterface;
+          import android.widget.Toast;
           import com.getcapacitor.BridgeActivity;
           import org.json.JSONObject;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.OutputStream;
           import java.util.ArrayList;
           import java.util.Locale;
 
@@ -67,6 +77,8 @@ jobs:
                           if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
                               tts.setLanguage(new Locale("bn", "IN"));
                           }
+                          tts.setPitch(1.05f);
+                          tts.setSpeechRate(0.92f);
                       }
                   });
 
@@ -79,9 +91,7 @@ jobs:
                       }
                       @JavascriptInterface
                       public void stop() {
-                          if (tts != null) {
-                              tts.stop();
-                          }
+                          if (tts != null) tts.stop();
                       }
                   }, "AndroidTTS");
 
@@ -101,6 +111,38 @@ jobs:
                           });
                       }
                   }, "AndroidSTT");
+
+                  this.bridge.getWebView().addJavascriptInterface(new Object() {
+                      @JavascriptInterface
+                      public void saveFile(String fileName, String base64Data, String mimeType) {
+                          try {
+                              String cleanB64 = base64Data.contains(",") ? base64Data.split(",")[1] : base64Data;
+                              byte[] bytes = Base64.decode(cleanB64, Base64.DEFAULT);
+                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                  ContentValues values = new ContentValues();
+                                  values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                                  values.put(MediaStore.Downloads.MIME_TYPE, mimeType != null ? mimeType : "application/octet-stream");
+                                  values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                                  Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                                  if (uri != null) {
+                                      try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                                          if (os != null) os.write(bytes);
+                                      }
+                                  }
+                              } else {
+                                  File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                                  if (!dir.exists()) dir.mkdirs();
+                                  File outFile = new File(dir, fileName);
+                                  try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                                      fos.write(bytes);
+                                  }
+                              }
+                              runOnUiThread(() -> Toast.makeText(MainActivity.this, "Saved to Downloads: " + fileName, Toast.LENGTH_LONG).show());
+                          } catch (Exception e) {
+                              runOnUiThread(() -> Toast.makeText(MainActivity.this, "Download failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                          }
+                      }
+                  }, "AndroidDownload");
               }
 
               @Override
@@ -109,9 +151,7 @@ jobs:
                       String spoken = "";
                       if (resultCode == RESULT_OK && data != null) {
                           ArrayList<String> results = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
-                          if (results != null && !results.isEmpty()) {
-                              spoken = results.get(0);
-                          }
+                          if (results != null && !results.isEmpty()) spoken = results.get(0);
                       }
                       final String finalSpoken = spoken;
                       this.bridge.getWebView().post(() ->
